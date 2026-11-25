@@ -1,6 +1,6 @@
 # 🪑 ThirdChair
 
-**The AI teammate at the table.** ThirdChair sits in your meeting, listens to everything, and when someone says *"hey copilot, what did we decide about pricing?"* — it answers **out loud**, grounded in the actual conversation, in about a second.
+**The AI teammate at the table.** ThirdChair sits in your meeting, listens to everything, and when someone says *"hey copilot, what did we decide about pricing?"* — it answers **out loud**, grounded in the actual conversation — about 1.4 s after you stop talking on the measured local path (p50: 700 ms silence wait + 711 ms to first audio).
 
 No bot joining your call. No recording uploaded anywhere. One browser tab, streaming end to end.
 
@@ -208,7 +208,7 @@ server/         Node + TypeScript
 shared/         websocket protocol types shared by both sides
 ```
 
-Latency budget per answer: STT commit (~150 ms after you stop) → Claude first sentence (streamed) → Flash TTS first audio (~75 ms model latency) → playback. In practice the voice starts within roughly a second of you finishing the question.
+Latency budget per answer: STT commit (~150 ms after you stop) → Claude first sentence (streamed) → Flash TTS first audio (~75 ms model latency) → playback. The 150 ms and 75 ms are ElevenLabs' published figures; the end-to-end cloud path (Scribe + Claude + Flash) has not been measured here yet.
 
 Per-component numbers measured on the local path: [Latency budget & resilience](#latency-budget--resilience).
 
