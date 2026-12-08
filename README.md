@@ -4,17 +4,7 @@
 
 No bot joining your call. No recording uploaded anywhere. One browser tab, streaming end to end.
 
-```
-you speak ──► ElevenLabs Scribe v2 Realtime (STT, ~150 ms)
-                    │ rolling transcript
-   wake phrase ─────┤
-                    ▼
-              Claude (streaming, sentence by sentence)
-                    ▼
-        ElevenLabs Flash v2.5 (TTS websocket, raw PCM)
-                    ▼
-              your speakers 🔊
-```
+The path of one answer: your speech → ElevenLabs Scribe v2 Realtime (speech-to-text, ~150 ms) → rolling transcript, watched for the wake phrase → Claude (streaming, sentence by sentence) → ElevenLabs Flash v2.5 (text-to-speech websocket, raw PCM) → your speakers.
 
 Every hop is a websocket and the audio stays raw PCM on both sides — no file encoding, no polling, no batch steps. Claude's first sentence is being spoken while the rest is still generating.
 
