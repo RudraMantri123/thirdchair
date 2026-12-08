@@ -6,3 +6,6 @@ web/dist/
 *.log
 logs/
 recordings/
+
+# local tooling config
+.claude/
