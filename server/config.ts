@@ -61,8 +61,8 @@ export const config = {
   voice,
   tts,
   mistralApiKey: key("MISTRAL_API_KEY"),
-  voxtralModel: process.env.VOXTRAL_MODEL ?? "voxtral-mini-tts-3-0",
-  voxtralVoiceId: process.env.VOXTRAL_VOICE_ID ?? "voice_478",
+  voxtralModel: process.env.VOXTRAL_MODEL ?? "voxtral-mini-tts-2603",
+  voxtralVoiceId: process.env.VOXTRAL_VOICE_ID ?? "en_paul_neutral",
   // Overridable so a test can serve the API from a local mock.
   mistralApiBase: process.env.MISTRAL_API_BASE ?? "https://api.mistral.ai",
   whisperUrl: process.env.WHISPER_URL ?? "http://localhost:8788",

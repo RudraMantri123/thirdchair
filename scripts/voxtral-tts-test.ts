@@ -137,8 +137,8 @@ await check("a fast second sentence waits for a slow first one", async () => {
 await check("request carries the key, model, voice and streaming WAV", async () => {
   const last = seen[seen.length - 1];
   assert.equal(last.auth, "Bearer test-key");
-  assert.equal(last.body.model, "voxtral-mini-tts-3-0");
-  assert.equal(last.body.voice_id, "voice_478");
+  assert.equal(last.body.model, "voxtral-mini-tts-2603");
+  assert.equal(last.body.voice_id, "en_paul_neutral");
   assert.equal(last.body.response_format, "wav");
   assert.equal(last.body.stream, true);
 });

@@ -146,7 +146,16 @@ THIRDCHAIR_TTS=voxtral MISTRAL_API_KEY=... npm start
 
 Only speech output changes; `THIRDCHAIR_VOICE` still picks speech input, so Voxtral also works with local whisper.cpp. The API takes a whole text per request, so each sentence is its own streaming request. Two run at once, and a sentence that finishes early is held until the one before it has played, so order is kept. A failed or slow request falls back to the local engine like any other cloud voice.
 
-The speaker is tested against a local mock of the endpoint (`npx tsx scripts/voxtral-tts-test.ts`, no key needed). It has **not been run against the live API yet**, so there is no latency figure for it here. `npx tsx scripts/tts-latency-eval.ts` measures time to first audio for every engine that has a key, on the same sentences.
+Measured with `npx tsx scripts/tts-latency-eval.ts` (8 sentences of about 50 characters, one request at a time, a fresh connection per sentence, one run on an Apple M5 Pro in India against Mistral's public API, 9 Dec 2026):
+
+| Engine | First audio p50 / p95 | Whole sentence p50 |
+|---|---|---|
+| Voxtral (`voxtral-mini-tts-2603`, streaming WAV) | 558 ms / 1,187 ms | 857 ms |
+| Local (macOS `say`) | 1,264 ms / 1,335 ms | 1,264 ms |
+
+Eight sentences is a small sample, so read the p95 as "the slowest of eight". ElevenLabs was not measured (no key on this machine). The Voxtral audio was checked by transcribing it back with whisper.cpp, which returned the input sentences. `voxtral-mini-tts-3-0` answered every request from this account with HTTP 429, so it is untested and is not the default.
+
+The speaker also has a test against a local mock of the endpoint (`npx tsx scripts/voxtral-tts-test.ts`, no key needed).
 
 ## Using it in a real meeting
 
@@ -166,7 +175,7 @@ Everything is in `.env`:
 | `ELEVENLABS_API_KEY` | — | STT (Scribe v2 Realtime) + TTS (Flash v2.5) |
 | `THIRDCHAIR_TTS` | follows `THIRDCHAIR_VOICE` | Speech output only: `elevenlabs`, `voxtral`, or `local`. Speech input is unaffected |
 | `MISTRAL_API_KEY` | — | Required when `THIRDCHAIR_TTS=voxtral` |
-| `VOXTRAL_MODEL` / `VOXTRAL_VOICE_ID` | `voxtral-mini-tts-3-0` / `voice_478` | Voxtral TTS model and preset voice |
+| `VOXTRAL_MODEL` / `VOXTRAL_VOICE_ID` | `voxtral-mini-tts-2603` / `en_paul_neutral` | Voxtral TTS model and preset voice. Voices are tied to a model generation: `voxtral-mini-tts-3-0` takes `voice_###` ids instead |
 | `WHISPER_URL` | `http://localhost:8788` | whisper-server endpoint for local voice |
 | `THIRDCHAIR_VAD_THRESHOLD` | `600` | Mic energy gate for local voice detection |
 | `THIRDCHAIR_BRAIN` | `claude` | `claude`, `groq` (free tier), or `ollama` (free, local, keyless) |
