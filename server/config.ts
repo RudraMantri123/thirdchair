@@ -2,6 +2,8 @@ import "dotenv/config";
 
 export type BrainProvider = "claude" | "groq" | "ollama";
 export type VoiceProvider = "elevenlabs" | "local";
+/** Speech output can be chosen separately from speech input. */
+export type TtsProvider = "elevenlabs" | "voxtral" | "local";
 
 /** Returns the env var, treating unset/placeholder values as missing. */
 function key(name: string): string | undefined {
@@ -18,6 +20,17 @@ if (!["claude", "groq", "ollama"].includes(brain)) {
 }
 
 const elevenLabsApiKey = key("ELEVENLABS_API_KEY");
+const voice = (process.env.THIRDCHAIR_VOICE ??
+  (elevenLabsApiKey ? "elevenlabs" : "local")) as VoiceProvider;
+// Speech output follows the voice provider unless THIRDCHAIR_TTS overrides
+// it, so Voxtral can speak while either STT path listens.
+const tts = (process.env.THIRDCHAIR_TTS || voice) as TtsProvider;
+if (!["elevenlabs", "voxtral", "local"].includes(tts)) {
+  console.error(
+    `THIRDCHAIR_TTS must be "elevenlabs", "voxtral", or "local" (got "${tts}").`,
+  );
+  process.exit(1);
+}
 
 /**
  * Resource profile. "low-memory" swaps in smaller local models where an
@@ -45,8 +58,13 @@ export const config = {
   elevenLabsApiKey,
   // Voice defaults to ElevenLabs when a key is present, otherwise the fully
   // local pipeline (whisper.cpp STT + macOS `say` TTS) — no key needed.
-  voice: (process.env.THIRDCHAIR_VOICE ??
-    (elevenLabsApiKey ? "elevenlabs" : "local")) as VoiceProvider,
+  voice,
+  tts,
+  mistralApiKey: key("MISTRAL_API_KEY"),
+  voxtralModel: process.env.VOXTRAL_MODEL ?? "voxtral-mini-tts-3-0",
+  voxtralVoiceId: process.env.VOXTRAL_VOICE_ID ?? "voice_478",
+  // Overridable so a test can serve the API from a local mock.
+  mistralApiBase: process.env.MISTRAL_API_BASE ?? "https://api.mistral.ai",
   whisperUrl: process.env.WHISPER_URL ?? "http://localhost:8788",
   vadThreshold: Number(process.env.THIRDCHAIR_VAD_THRESHOLD ?? 600),
   anthropicApiKey: key("ANTHROPIC_API_KEY"),
@@ -117,8 +135,14 @@ export const config = {
 
 /** Why voice (STT + TTS) can't run, or undefined if it can. */
 export function voiceProblem(): string | undefined {
-  if (config.voice === "elevenlabs" && !config.elevenLabsApiKey) {
+  if (
+    (config.voice === "elevenlabs" || config.tts === "elevenlabs") &&
+    !config.elevenLabsApiKey
+  ) {
     return "ELEVENLABS_API_KEY is not set — voice in/out is disabled (answers will be text-only). Free key at https://elevenlabs.io, or go fully local with THIRDCHAIR_VOICE=local (see README).";
+  }
+  if (config.tts === "voxtral" && !config.mistralApiKey) {
+    return "MISTRAL_API_KEY is not set, so Voxtral speech is disabled (answers will be text-only). Set the key, or unset THIRDCHAIR_TTS.";
   }
   // Deliberately not a platform check. Local voice works anywhere a speech
   // engine and whisper-server exist; the engine is probed at first use and
@@ -145,9 +169,17 @@ export function configProblems(): string[] {
 }
 
 export function voiceLabel(): string {
-  return config.voice === "elevenlabs"
-    ? "elevenlabs (scribe v2 + flash v2.5)"
-    : `local (whisper.cpp @ ${config.whisperUrl} + macOS say)`;
+  const stt =
+    config.voice === "elevenlabs"
+      ? "scribe v2"
+      : `whisper.cpp @ ${config.whisperUrl}`;
+  const out =
+    config.tts === "elevenlabs"
+      ? "flash v2.5"
+      : config.tts === "voxtral"
+        ? `voxtral (${config.voxtralModel})`
+        : "local speech engine";
+  return `in: ${stt} | out: ${out}`;
 }
 
 export function brainLabel(): string {

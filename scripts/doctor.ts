@@ -83,8 +83,17 @@ async function main() {
   if (voiceIssue) {
     line(FAIL, `voice: ${config.voice}`, voiceIssue);
   } else if (config.voice === "elevenlabs") {
-    line(OK, "voice: ElevenLabs", "Scribe v2 in, Flash v2.5 out");
+    line(
+      OK,
+      "voice: ElevenLabs",
+      config.tts === "voxtral"
+        ? `Scribe v2 in, Voxtral out (${config.voxtralModel})`
+        : "Scribe v2 in, Flash v2.5 out",
+    );
   } else {
+    if (config.tts === "voxtral") {
+      line(OK, "voice out: Voxtral", config.voxtralModel);
+    }
     const engine = await detectSpeechEngine();
     if (engine) line(OK, "voice out: local speech", engine.name);
     else line(FAIL, "voice out: local speech", speechInstallHint());

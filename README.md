@@ -136,6 +136,18 @@ Verify the whole loop without a microphone: `npx tsx scripts/e2e-voice-test.ts` 
 
 Claude gives the best grounded answers; Groq is the best free-and-fast option; Ollama is the private/offline option. All three stream sentence-by-sentence into the same TTS pipeline.
 
+### Voxtral speech output
+
+Answers can be spoken by Mistral's [Voxtral TTS](https://mistral.ai/news/voxtral-tts) instead of ElevenLabs or the local engine:
+
+```bash
+THIRDCHAIR_TTS=voxtral MISTRAL_API_KEY=... npm start
+```
+
+Only speech output changes; `THIRDCHAIR_VOICE` still picks speech input, so Voxtral also works with local whisper.cpp. The API takes a whole text per request, so each sentence is its own streaming request. Two run at once, and a sentence that finishes early is held until the one before it has played, so order is kept. A failed or slow request falls back to the local engine like any other cloud voice.
+
+The speaker is tested against a local mock of the endpoint (`npx tsx scripts/voxtral-tts-test.ts`, no key needed). It has **not been run against the live API yet**, so there is no latency figure for it here. `npx tsx scripts/tts-latency-eval.ts` measures time to first audio for every engine that has a key, on the same sentences.
+
 ## Using it in a real meeting
 
 1. Join your meeting in the browser as usual.
@@ -152,6 +164,9 @@ Everything is in `.env`:
 |---|---|---|
 | `THIRDCHAIR_VOICE` | auto | `elevenlabs` when a key is set, else `local` (whisper.cpp + macOS say) |
 | `ELEVENLABS_API_KEY` | — | STT (Scribe v2 Realtime) + TTS (Flash v2.5) |
+| `THIRDCHAIR_TTS` | follows `THIRDCHAIR_VOICE` | Speech output only: `elevenlabs`, `voxtral`, or `local`. Speech input is unaffected |
+| `MISTRAL_API_KEY` | — | Required when `THIRDCHAIR_TTS=voxtral` |
+| `VOXTRAL_MODEL` / `VOXTRAL_VOICE_ID` | `voxtral-mini-tts-3-0` / `voice_478` | Voxtral TTS model and preset voice |
 | `WHISPER_URL` | `http://localhost:8788` | whisper-server endpoint for local voice |
 | `THIRDCHAIR_VAD_THRESHOLD` | `600` | Mic energy gate for local voice detection |
 | `THIRDCHAIR_BRAIN` | `claude` | `claude`, `groq` (free tier), or `ollama` (free, local, keyless) |
@@ -190,6 +205,7 @@ server/         Node + TypeScript
   trigger.ts    fuzzy wake-phrase matching + "wake alone, question next" flow
   brain.ts      Claude streaming answer, spoken-style system prompt
   tts.ts        Flash v2.5 stream-input websocket + sentence chunker
+  tts-voxtral.ts Mistral Voxtral TTS over HTTP streaming, one request per sentence
   session.ts    one browser connection = one session; wires it all together,
                 per-turn deadlines, fallbacks, holding phrase
   latency.ts    per-turn monotonic marks, p50/p95, JSONL turn log

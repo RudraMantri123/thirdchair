@@ -7,6 +7,7 @@ import { Trigger } from "./trigger.ts";
 import { answer, type AnswerHandle } from "./brain.ts";
 import { TtsSpeaker, SentenceChunker } from "./tts.ts";
 import { LocalTtsSpeaker, prewarmLocalSpeech } from "./tts-local.ts";
+import { VoxtralTtsSpeaker } from "./tts-voxtral.ts";
 import { detectSpeechEngine } from "./audio/speech.ts";
 import { TurnLatency, latencyStats, writeTurnRecord } from "./latency.ts";
 import { SessionRecorder } from "./recording.ts";
@@ -37,7 +38,9 @@ const APOLOGY_TIMEOUT = "Sorry, that is taking too long. Please ask me again.";
 const APOLOGY_ERROR = "Sorry, I couldn't get an answer just now. Please try again.";
 
 type AnyStt = SttStream | LocalSttStream;
-type AnyTts = TtsSpeaker | LocalTtsSpeaker;
+type AnyTts = TtsSpeaker | VoxtralTtsSpeaker | LocalTtsSpeaker;
+/** Cloud speakers can fail over to the local engine; the local one cannot. */
+const isCloudTts = (tts: AnyTts): boolean => !(tts instanceof LocalTtsSpeaker);
 
 /** Monotonic stamps carried from the transcript into a voice-triggered turn. */
 interface VoiceTiming {
@@ -438,9 +441,8 @@ export class Session {
   }
 
   private createTts(): AnyTts {
-    return config.voice === "local" || this.ttsFallback
-      ? new LocalTtsSpeaker()
-      : new TtsSpeaker();
+    if (config.tts === "local" || this.ttsFallback) return new LocalTtsSpeaker();
+    return config.tts === "voxtral" ? new VoxtralTtsSpeaker() : new TtsSpeaker();
   }
 
   private newSpeaker(turn: Turn): AnyTts {
@@ -454,7 +456,7 @@ export class Session {
     });
     tts.on("error", (message) => {
       if (this.turn !== turn || turn.speaker !== tts) return;
-      if (tts instanceof TtsSpeaker) {
+      if (isCloudTts(tts)) {
         this.fallbackTts(turn, message);
       } else {
         // A local engine error is per sentence; the rest may still speak.
@@ -506,7 +508,7 @@ export class Session {
     if (this.turn !== turn || turn.lat.has("ttsFirstByte") || !turn.speaker) return;
     const why = `voice produced no audio within ${config.timeouts.ttsFirstByteMs} ms`;
     turn.lat.degraded.add("tts:first-byte-timeout");
-    if (turn.speaker instanceof TtsSpeaker) {
+    if (isCloudTts(turn.speaker)) {
       this.fallbackTts(turn, why);
       return;
     }
@@ -648,7 +650,7 @@ export class Session {
 
   private engines() {
     const localStt = config.voice === "local" || this.sttFallback;
-    const localTts = config.voice === "local" || this.ttsFallback;
+    const localTts = config.tts === "local" || this.ttsFallback;
     const model =
       config.brain === "claude"
         ? config.claudeModel
@@ -658,7 +660,11 @@ export class Session {
     return {
       stt: localStt ? "whisper.cpp" : "scribe-v2-realtime",
       llm: `${config.brain}/${model}`,
-      tts: localTts ? `local:${this.localTtsName}` : "flash-v2.5",
+      tts: localTts
+        ? `local:${this.localTtsName}`
+        : config.tts === "voxtral"
+          ? config.voxtralModel
+          : "flash-v2.5",
     };
   }
 
