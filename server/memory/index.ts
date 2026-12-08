@@ -24,7 +24,7 @@
 import type { Speaker, TranscriptEntry } from "../../shared/protocol.ts";
 import { DecisionJournal } from "./journal.ts";
 import { LexicalIndex } from "./retrieval.ts";
-import { extractEntities, salience } from "./text.ts";
+import { contentTokens, extractEntities, salience } from "./text.ts";
 import { budgetTokens, estimateTokens, sumBreakdown, type TokenBreakdown } from "./tokens.ts";
 
 export type MemoryProfile = "full" | "compact";
@@ -207,18 +207,21 @@ export class MeetingMemory {
     let retrieved = "";
     if (this.profile === "compact" && this.index.size > 0) {
       const now = this.rel(Date.now());
-      const hits = this.index.search(question, now, 3);
-      const verbatim = hits
-        .map((h) => {
-          const seg = this.segments[Number(h.id.replace("seg-", ""))];
-          return seg
-            ? seg.entries
-                .filter((e) => salience(e.text) > 0)
-                .slice(0, 3)
-                .map((e) => this.line(e))
-                .join("\n")
-            : "";
-        })
+      // With only a few sealed segments BM25 has no document statistics to
+      // rank with, and its relevance gate rejects everything: a fact sealed
+      // in the first segment was unreachable until the third one sealed. So
+      // early on every segment is searched, and the line matcher below does
+      // the filtering.
+      const picked =
+        this.segments.length <= 3
+          ? this.segments
+          : this.index
+              .search(question, now, 3)
+              .map((h) => this.segments[Number(h.id.replace("seg-", ""))])
+              .filter((s): s is Segment => Boolean(s));
+      const asked = new Set(contentTokens(question));
+      const verbatim = picked
+        .map((seg) => this.linesFor(seg, asked, stable).join("\n"))
         .filter(Boolean);
       if (verbatim.length > 0) retrieved = verbatim.join("\n");
     }
@@ -236,6 +239,31 @@ export class MeetingMemory {
         question: estimateTokens(question),
       }),
     };
+  }
+
+  /**
+   * The lines of a retrieved segment worth quoting for this question: those
+   * sharing the most words with it, in spoken order. Lines the prompt already
+   * carries in a digest are skipped, since repeating them buys nothing. When
+   * nothing else matches, nothing is quoted: filling the slot with unrelated
+   * lines only gives the model something to be wrong about.
+   */
+  private linesFor(seg: Segment, asked: Set<string>, already: string): string[] {
+    const candidates = seg.entries
+      .filter((e) => !e.whileSpeaking)
+      .map((e) => {
+        const words = new Set(contentTokens(e.text));
+        let overlap = 0;
+        for (const w of asked) if (words.has(w)) overlap++;
+        return { e, overlap, s: salience(e.text), line: this.line(e) };
+      })
+      .filter((c) => !already.includes(c.line));
+    return candidates
+      .filter((c) => c.overlap > 0)
+      .sort((a, b) => b.overlap - a.overlap || b.s - a.s)
+      .slice(0, 3)
+      .sort((a, b) => a.e.at - b.e.at)
+      .map((c) => c.line);
   }
 
   /** One frozen chunk per sealed segment, full verbatim content. */

@@ -39,7 +39,7 @@ const has = (name: string) => args.includes(name);
 
 const synth = flag("--synth");
 const out = flag("--out");
-const url = flag("--url") ?? "ws://localhost:8787/ws";
+const url = flag("--url") ?? "ws://127.0.0.1:8787/ws";
 const repeat = Math.max(1, Number(flag("--repeat") ?? 1));
 const speed = has("--fast") ? Infinity : Number(flag("--speed") ?? 1);
 const settleMs = Number(flag("--settle") ?? 3000);

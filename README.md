@@ -1,8 +1,10 @@
 # 🪑 ThirdChair
 
-**The AI teammate at the table.** ThirdChair sits in your meeting, listens to everything, and when someone says *"hey copilot, what did we decide about pricing?"* — it answers **out loud**, grounded in the actual conversation — about 1.4 s after you stop talking on the measured local path (p50: 700 ms silence wait + 711 ms to first audio).
+**The AI teammate at the table.** ThirdChair sits in your meeting, listens to everything, and when someone says *"hey copilot, what did we decide about pricing?"* — it answers **out loud**, grounded in the actual conversation.
 
-No bot joining your call. No recording uploaded anywhere. One browser tab, streaming end to end.
+How fast, on the fully local path on one laptop: first audio a median of **0.7 s** after the question is transcribed for a one-line question with no meeting behind it, and about **2.1 s** (95th percentile 3.2 s) for questions asked 8 minutes into a meeting. Add a 0.7 s silence wait before either. The cloud path has not been measured. Details and method: [Latency budget & resilience](#latency-budget--resilience), and what does not work yet: [Known limits](#known-limits).
+
+No bot joins your call, and nothing is saved to disk unless you turn recording on. One browser tab, streaming end to end. On the cloud path the audio and transcript do leave your machine; see [Consent and where audio goes](#consent-and-where-audio-goes).
 
 The path of one answer: your speech → ElevenLabs Scribe v2 Realtime (speech-to-text, ~150 ms) → rolling transcript, watched for the wake phrase → Claude (streaming, sentence by sentence) → ElevenLabs Flash v2.5 (text-to-speech websocket, raw PCM) → your speakers.
 
@@ -18,6 +20,36 @@ Every hop is a websocket and the audio stays raw PCM on both sides — no file e
 - **Barge-in** — say the wake phrase again (or hit *Stop speaking*) while it's talking and it shuts up instantly and listens.
 - **Echo-aware** — mic capture runs with echo cancellation, and anything transcribed while ThirdChair itself is speaking is flagged so it doesn't take its own voice as meeting content.
 - **Transcript export** — one click downloads the speaker-attributed, timestamped transcript for minutes/notes.
+
+## Known limits
+
+Read these before relying on it.
+
+- **Two speakers only.** The transcript knows "You" (your mic) and "Room" (everyone on the shared tab). It cannot say which remote person said something.
+- **The cloud path is unmeasured.** Every latency and quality number here is from the local path (whisper.cpp + Ollama) or, for speech output only, Voxtral. ElevenLabs Scribe and Flash with Claude have not been timed.
+- **All test audio is synthesized.** One clean machine-generated voice, with no crosstalk, accents or room noise. There is no error rate from a real meeting yet.
+- **Answer quality is thinly tested.** 6 to 7 of 8 keyword-scored questions on an 8-minute synthesized meeting with a 3B local model (7 of 8 in one run on 9 Dec 2026, after retrieval began quoting the lines that match the question; the tables below predate that change). Nothing checks that an answer is supported by the transcript; the prompt asks the model not to guess.
+- **The wake phrase is misheard sometimes.** In the meeting regression it is missed in 1 of 8 questions by whisper `base.en`. No false-trigger rate has been measured on real speech; `tests/trigger.test.ts` covers a fixed list of phrases.
+- **Search is by keyword.** A question worded differently from the meeting ("cost" for "pricing") finds nothing in compressed history. Decisions are detected by text rules, so loosely worded ones are missed.
+- **Short replies can be dropped on the local path.** Whisper invents "okay", "thanks" and "bye" from near-silence, so those exact one- or two-word utterances are filtered, real or not.
+- **A fixed silence wait.** Local speech-to-text waits 700 ms of silence (`THIRDCHAIR_SILENCE_END_MS`) before it treats an utterance as finished, and will cut off a speaker who pauses longer.
+- **After an interruption, memory may be slightly ahead of the room.** Sentences count as spoken when they are sent to the speech engine. An answer cut off before any audio is recorded as unspoken; one cut off mid-way is recorded in full.
+- **Memory is in the server process.** A dropped connection gets its meeting back for 15 minutes; a server restart loses it. Export the transcript if you need it.
+- **One meeting at a time on the local path.** Two sessions share one model cache and evict each other.
+- **English only** on the local path.
+
+## Consent and where audio goes
+
+ThirdChair transcribes everyone it can hear, and the other people on the call get no indication of that from the tool. Telling them, and getting whatever consent your country and employer require, is on you. Many places require every participant's consent to record or transcribe a call.
+
+| Path | What leaves your machine |
+|---|---|
+| Fully local (`THIRDCHAIR_VOICE=local`, `THIRDCHAIR_BRAIN=ollama`) | Nothing |
+| ElevenLabs voice | All captured audio (to Scribe) and the answer text (to Flash) |
+| Voxtral speech output | The answer text only |
+| Claude or Groq brain | The meeting transcript, with each question |
+
+The server keeps the transcript in memory only. Input audio is written to disk only with `THIRDCHAIR_RECORD=1`.
 
 ## Quickstart
 
@@ -192,6 +224,11 @@ Everything is in `.env`:
 | `THIRDCHAIR_MODEL` | `claude-opus-5` | Claude model for answers |
 | `THIRDCHAIR_EFFORT` | `low` | `low` = fastest spoken answers, `high` = deepest reasoning |
 | `PORT` | `8787` | Server port |
+| `HOST` | `127.0.0.1` | Interface to listen on. The server has no login, so it is local-only unless you change this |
+| `THIRDCHAIR_ALLOWED_ORIGINS` | — | Extra page origins (comma-separated) allowed to open the websocket. Pages on this machine are always allowed; other websites are refused |
+| `THIRDCHAIR_RESUME_MIN` | `15` | Minutes a disconnected tab's meeting memory is kept for it to reconnect |
+| `THIRDCHAIR_SILENCE_END_MS` | `700` | Local voice: silence that ends an utterance |
+| `THIRDCHAIR_MEMORY` | `full` for Claude, else `compact` | `compact` digests older talk to fit a small window or a free-tier token limit. Set `full` for a hosted model with room for the whole transcript |
 | `THIRDCHAIR_STT_CONNECT_TIMEOUT_MS` | `5000` | Cloud STT connect deadline; a miss falls back to local whisper.cpp |
 | `THIRDCHAIR_STT_COMMIT_TIMEOUT_MS` | `8000` | Local: per-utterance whisper call. Cloud: last partial → commit (the partial is promoted on a miss) |
 | `THIRDCHAIR_LLM_FIRST_TOKEN_TIMEOUT_MS` | `2500` | No token by then → speak "One moment." and keep waiting |
@@ -381,10 +418,10 @@ not what was generated).
 
 The architecture deliberately mirrors how [Recall.ai](https://docs.recall.ai/docs/real-time-websocket-endpoints) structures meeting bots:
 
-- **Unmixed audio channels, not diarization.** Recall attributes speech by giving you [separate audio streams per participant](https://docs.recall.ai/docs/how-to-get-separate-audio-per-participant-realtime) instead of guessing speakers from a mixed signal. ThirdChair does the same at its scale: the mic and the shared meeting tab travel as separate tagged channels, each with its own Scribe STT stream, so speaker attribution is a property of the stream — free and always correct.
+- **Unmixed audio channels, not diarization.** Recall attributes speech by giving you [separate audio streams per participant](https://docs.recall.ai/docs/how-to-get-separate-audio-per-participant-realtime) instead of guessing speakers from a mixed signal. ThirdChair does the same at its scale: the mic and the shared meeting tab travel as separate tagged channels, each with its own Scribe STT stream, so telling you apart from the room is a property of the stream and needs no guessing. It does not separate the people in the room from each other.
 - **Explicit lifecycle states.** Like a Recall bot's `joining → in_call_recording → done` status events, a session here is a state machine (`idle → listening → awaiting_question → thinking → speaking`) and every transition is an event on the wire. The UI renders state; it never infers it.
 - **Typed event stream.** Everything between browser and server is a discriminated-union message (`shared/protocol.ts`) — binary frames for audio, JSON events for everything else, one shared type definition on both sides.
-- **Reliability semantics.** Server-side ping/terminate heartbeats reap dead sessions; the client reconnects with exponential backoff and re-arms itself mid-meeting.
+- **Reliability semantics.** Server-side ping/terminate heartbeats reap dead sessions; the client reconnects with exponential backoff and re-arms itself mid-meeting, and the server hands the reconnecting tab its meeting memory back (kept for 15 minutes).
 - **Artifact retrieval.** As with Recall's post-call transcript API, the full speaker-attributed transcript is exportable at any point during the session.
 
 ## Latency budget & resilience
@@ -629,6 +666,15 @@ Every buffer on the audio path is now bounded by construction:
 | latency window | 500 turns per component |
 | transcript / memory | grows with the meeting by design (it *is* the meeting); prompt contribution is bounded by `historyBudget` |
 | browser playback queue | one `AudioBufferSourceNode` per scheduled chunk, released on `ended` / barge-in |
+
+## Tests
+
+```bash
+npm test          # unit tests + the Voxtral mock-server test; no key, model or mic needed
+npm run typecheck
+```
+
+CI runs both, plus the build, on every push. The unit tests cover wake-phrase matching (including phrases that must not wake it), which pages may connect, reconnect memory, telling the copilot's echo from people talking over it, and that a fact dropped from the compressed history is still quoted when asked about. The latency, memory and recall measurements are separate scripts under `scripts/` that need local models and are run by hand.
 
 ## Roadmap
 

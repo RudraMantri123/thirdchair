@@ -105,6 +105,18 @@ export const config = {
   voiceId: process.env.ELEVENLABS_VOICE_ID ?? "21m00Tcm4TlvDq8ikWAM",
   wakePhrase: process.env.WAKE_PHRASE ?? "hey copilot",
   port: Number(process.env.PORT ?? 8787),
+  // Loopback only by default: the server has no login, so anything that can
+  // reach it can spend the owner's API keys. Set HOST to expose it on purpose.
+  host: process.env.HOST ?? "127.0.0.1",
+  allowedOrigins: (process.env.THIRDCHAIR_ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean),
+  // How long a disconnected meeting's memory waits for its tab to reconnect.
+  resumeMs: ms("THIRDCHAIR_RESUME_MIN", 15) * 60_000,
+  // Local voice: silence that ends an utterance. Lower answers sooner but
+  // cuts off speakers who pause; every local turn waits at least this long.
+  silenceEndMs: ms("THIRDCHAIR_SILENCE_END_MS", 700),
   // Base of the ElevenLabs realtime websockets. Overridable so a test can
   // point it at an unreachable host and exercise the local fallback path.
   elevenLabsWsBase: process.env.ELEVENLABS_WS_BASE ?? "wss://api.elevenlabs.io",

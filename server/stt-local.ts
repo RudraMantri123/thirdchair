@@ -14,7 +14,6 @@ import {
 import { VocabularyCorrector } from "./memory/correct.ts";
 import { MIC_SAMPLE_RATE } from "../shared/protocol.ts";
 
-const SILENCE_END_MS = 700;
 const MIN_SPEECH_MS = 250;
 const MAX_UTTERANCE_MS = 30000;
 /**
@@ -158,7 +157,7 @@ export class LocalSttStream extends EventEmitter<SttEvents> {
 
     const utteranceMs = (this.utterance.length / MIC_SAMPLE_RATE) * 1000;
     if (
-      this.silenceMs >= SILENCE_END_MS ||
+      this.silenceMs >= config.silenceEndMs ||
       utteranceMs >= MAX_UTTERANCE_MS ||
       this.utterance.full
     ) {
@@ -169,7 +168,7 @@ export class LocalSttStream extends EventEmitter<SttEvents> {
       this.speechMs = 0;
       this.silenceMs = 0;
       // The VAD commit instant is the turn's latency origin. It already
-      // trails the last syllable by SILENCE_END_MS of hangover.
+      // trails the last syllable by the silence wait (config.silenceEndMs).
       if (pcm16) this.enqueue(pcm16, performance.now());
     }
   }

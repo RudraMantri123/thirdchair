@@ -17,7 +17,7 @@
  *   npx tsx scripts/memory-report.ts --run "npx tsx scripts/replay.ts recordings/x.tcrec --repeat 50"
  *
  * Flags:
- *   --server URL      ThirdChair HTTP base         (default http://localhost:8787)
+ *   --server URL      ThirdChair HTTP base         (default http://127.0.0.1:8787)
  *   --ollama URL      Ollama daemon                (default $OLLAMA_URL or :11434)
  *   --whisper-port N  whisper-server port          (default port of $WHISPER_URL or 8788)
  *   --interval MS     sampling interval            (default 2000)
@@ -40,7 +40,7 @@ const flag = (name: string) => {
   return i >= 0 ? args[i + 1] : undefined;
 };
 
-const serverUrl = flag("--server") ?? "http://localhost:8787";
+const serverUrl = flag("--server") ?? "http://127.0.0.1:8787";
 const ollamaUrl = flag("--ollama") ?? process.env.OLLAMA_URL ?? "http://localhost:11434";
 const whisperPort = Number(
   flag("--whisper-port") ??

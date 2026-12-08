@@ -33,7 +33,7 @@ const flag = (name: string) => {
 };
 const long = args.includes("--long");
 const speed = Number(flag("--speed") ?? (long ? 3 : 2));
-const url = flag("--url") ?? "ws://localhost:8787/ws";
+const url = flag("--url") ?? "ws://127.0.0.1:8787/ws";
 const minScore = Number(flag("--min-score") ?? 0);
 const jsonOut = flag("--json");
 

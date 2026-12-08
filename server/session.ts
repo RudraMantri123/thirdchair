@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { SttStream } from "./stt.ts";
 import { LocalSttStream } from "./stt-local.ts";
 import { MeetingMemory } from "./memory/index.ts";
+import { ResumeRegistry } from "./memory/registry.ts";
+import { echoWords, looksLikeEcho } from "./memory/text.ts";
 import { Trigger } from "./trigger.ts";
 import { answer, type AnswerHandle } from "./brain.ts";
 import { TtsSpeaker, SentenceChunker } from "./tts.ts";
@@ -31,6 +33,11 @@ import {
 } from "../shared/protocol.ts";
 
 const AWAIT_QUESTION_MS = 10000;
+/** An echo can finish transcribing this long after the copilot stops. */
+const ECHO_TAIL_MS = 8000;
+
+/** Meeting memory of disconnected tabs, waiting for them to reconnect. */
+const parkedMeetings = new ResumeRegistry<MeetingMemory>(config.resumeMs);
 /** How long a finished turn waits for the client's playback report. */
 const PLAYBACK_REPORT_GRACE_MS = 3000;
 const HOLD_PHRASE = "One moment.";
@@ -127,7 +134,11 @@ export class Session {
   private readonly id = randomUUID().slice(0, 8);
   private source = "live";
   private stt = new Map<AudioChannel, AnyStt>();
-  private transcript = new MeetingMemory(config.memoryProfile);
+  private transcript: MeetingMemory;
+  private resumeId: string | null = null;
+  /** Words the copilot said recently, for telling its echo from people. */
+  private saidWords = new Set<string>();
+  private saidAt = 0;
   /** Sentences handed to TTS that we believe actually played, in order. */
   private spoken: string[] = [];
   private trigger = new Trigger(config.wakePhrase);
@@ -149,7 +160,13 @@ export class Session {
   /** Holds the local model resident while this session is listening. */
   private holdsModel = false;
 
-  constructor(private ws: WebSocket) {
+  constructor(
+    private ws: WebSocket,
+    resumeId?: string | null,
+  ) {
+    if (ResumeRegistry.validId(resumeId)) this.resumeId = resumeId;
+    const resumed = this.resumeId ? parkedMeetings.claim(this.resumeId) : undefined;
+    this.transcript = resumed ?? new MeetingMemory(config.memoryProfile);
     ws.on("message", (data, isBinary) => {
       if (isBinary) {
         this.onAudio(data as Buffer);
@@ -176,6 +193,12 @@ export class Session {
     void prewarmLocalSpeech();
 
     this.send({ type: "ready", wakePhrase: config.wakePhrase, state: this.state });
+    if (resumed) {
+      this.send({
+        type: "notice",
+        message: `Reconnected. Meeting memory restored (${resumed.export().length} lines).`,
+      });
+    }
     // Surface setup problems once, up front — not as a stream of
     // connection failures after the user starts talking.
     for (const message of configProblems()) this.send({ type: "error", message });
@@ -301,7 +324,20 @@ export class Session {
   private onCommitted(speaker: Speaker, text: string, speechEndAt: number): void {
     const transcriptAt = performance.now();
     const speaking = this.state === "speaking" || this.state === "thinking";
-    const entry = this.transcript.add(speaker, text, speaking);
+    // The copilot's own voice coming back through the mic is shown but kept
+    // out of memory: what it said is recorded once, by recordSpoken(). Anything
+    // else heard while it talks is a person, and is stored as their speech.
+    const echo =
+      (speaking || performance.now() - this.saidAt < ECHO_TAIL_MS) &&
+      looksLikeEcho(text, this.saidWords);
+    if (echo) {
+      this.send({
+        type: "committed",
+        entry: { at: Date.now(), speaker, text, whileSpeaking: true },
+      });
+      return;
+    }
+    const entry = this.transcript.add(speaker, text, false);
     this.send({ type: "committed", entry });
     const timing = (): VoiceTiming => ({
       speechEndAt,
@@ -314,14 +350,14 @@ export class Session {
       // everything else may be ThirdChair's own voice echoing back.
       if (this.trigger.mentioned(text)) {
         this.interrupt();
-        const res = this.trigger.feed(text);
+        const res = this.trigger.feed(text, speaker);
         if (res && "question" in res) this.ask(res.question, speaker, timing());
         else this.awaitQuestion();
       }
       return;
     }
 
-    const res = this.trigger.feed(text);
+    const res = this.trigger.feed(text, speaker);
     if (!res) return;
     if ("question" in res) this.ask(res.question, speaker, timing());
     else this.awaitQuestion();
@@ -431,6 +467,7 @@ export class Session {
   /** Hand one sentence to the turn's speaker, under a first-byte deadline. */
   private speak(turn: Turn, sentence: string): void {
     if (!turn.speaker) return;
+    this.heardSelf(sentence);
     turn.lat.mark("ttsRequest");
     if (!turn.lat.has("ttsFirstByte") && !turn.armed("ttsFirstByte")) {
       turn.timer("ttsFirstByte", config.timeouts.ttsFirstByteMs, () =>
@@ -557,6 +594,7 @@ export class Session {
     hold.on("error", release);
     // The phrase must never hold the answer hostage.
     turn.timer("holdGate", config.timeouts.ttsFirstByteMs, release);
+    this.heardSelf(HOLD_PHRASE);
     void hold.speak(HOLD_PHRASE);
     void hold.end();
   }
@@ -668,6 +706,14 @@ export class Session {
     };
   }
 
+  /** Note what the copilot is saying, so its echo can be recognised. */
+  private heardSelf(sentence: string): void {
+    const now = performance.now();
+    if (now - this.saidAt > ECHO_TAIL_MS * 2) this.saidWords.clear();
+    for (const w of echoWords(sentence)) this.saidWords.add(w);
+    this.saidAt = now;
+  }
+
   private degrade(tag: string, message: string): void {
     this.degraded.add(tag);
     this.turn?.lat.degraded.add(tag);
@@ -699,7 +745,10 @@ export class Session {
     turn.speaker?.abort();
     turn.speaker = null;
     if (audible) {
-      this.recordSpoken();
+      // Cut off before any answer audio left the server: the room heard
+      // nothing, so nothing is recorded as said.
+      if (turn.answerAudioSent) this.recordSpoken();
+      else this.spoken = [];
       this.send({ type: "speaking_cancel" });
     }
     this.endTurn(turn, "barged_in");
@@ -742,5 +791,9 @@ export class Session {
     this.recorder?.close();
     this.recorder = null;
     this.holdModel(false);
+    // Keep the meeting for a reconnect from the same tab.
+    if (this.resumeId && this.transcript.export().length > 0) {
+      parkedMeetings.park(this.resumeId, this.transcript);
+    }
   }
 }

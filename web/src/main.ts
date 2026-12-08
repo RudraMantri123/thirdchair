@@ -47,8 +47,23 @@ const playbackReports = new Set<ReturnType<typeof setTimeout>>();
 
 // ---- websocket with auto-reconnect ---------------------------------------
 
+/** Per-tab id, so a reconnect is recognised as the same meeting. */
+function meetingId(): string {
+  try {
+    let id = sessionStorage.getItem("thirdchair.meeting");
+    if (!id) {
+      id = crypto.randomUUID();
+      sessionStorage.setItem("thirdchair.meeting", id);
+    }
+    return id;
+  } catch {
+    return crypto.randomUUID();
+  }
+}
+const meeting = meetingId();
+
 function connect(): void {
-  const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`;
+  const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?session=${meeting}`;
   ws = new WebSocket(url);
   ws.binaryType = "arraybuffer";
 

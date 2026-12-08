@@ -13,6 +13,8 @@ export class Trigger {
   // Set when the wake phrase arrived with no question after it —
   // the next committed segment (within the window) becomes the question.
   private awaitingSince = 0;
+  /** Who said the wake phrase; only they may supply the question. */
+  private awaitingFrom: string | undefined;
   private static readonly AWAIT_WINDOW_MS = 10000;
 
   constructor(wakePhrase: string) {
@@ -30,7 +32,10 @@ export class Trigger {
    * been addressed and a question is available, "awaiting" when the wake
    * phrase was heard alone, or null when this segment isn't for us.
    */
-  feed(text: string): { question: string } | { awaiting: true } | null {
+  feed(
+    text: string,
+    speaker?: string,
+  ): { question: string } | { awaiting: true } | null {
     const match = this.match(text);
     if (match) {
       const after = text
@@ -42,6 +47,7 @@ export class Trigger {
         return { question: after };
       }
       this.awaitingSince = Date.now();
+      this.awaitingFrom = speaker;
       return { awaiting: true };
     }
 
@@ -49,6 +55,9 @@ export class Trigger {
       this.awaitingSince &&
       Date.now() - this.awaitingSince < Trigger.AWAIT_WINDOW_MS
     ) {
+      // Someone else talking in the gap is not the question; keep waiting
+      // for the person who addressed the copilot.
+      if (speaker !== this.awaitingFrom) return null;
       this.awaitingSince = 0;
       return { question: text.trim() };
     }
@@ -77,13 +86,18 @@ export class Trigger {
       for (let j = 0; j < n; j++) {
         const heard = tokens[i + j][0].toLowerCase();
         const want = this.words[j];
-        // Leading filler words ("hey") get mangled the most, so they get
-        // extra slack; phonetic equality catches the rest ("coppolait").
-        const tolerance = want.length >= 5 ? 2 : j === 0 ? 2 : 1;
-        if (
-          editDistance(heard, want) > tolerance &&
-          soundex(heard) !== soundex(want)
-        ) {
+        // Short words get one edit. Two edits on a three-letter word accepts
+        // almost any three-letter word, so "the copilot" used to wake it. A
+        // second edit is allowed only when the first letter survived, which
+        // keeps whisper's usual mishearing ("here copilot") working.
+        // Phonetic equality still catches "hi" and "hay" for "hey", and
+        // "coppolait" for "copilot".
+        const distance = editDistance(heard, want);
+        const close =
+          want.length >= 5
+            ? distance <= 2
+            : distance <= 1 || (distance === 2 && heard[0] === want[0]);
+        if (!close && soundex(heard) !== soundex(want)) {
           ok = false;
           break;
         }

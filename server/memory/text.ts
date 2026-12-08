@@ -327,3 +327,29 @@ export function editDistance(a: string, b: string): number {
   }
   return prev[n];
 }
+
+/**
+ * True when a transcribed line is the copilot's own voice coming back through
+ * the microphone, judged by how much of it repeats what was just spoken.
+ *
+ * Needed because "everything heard while the copilot talks is echo" is wrong
+ * in both directions: a person answering over the copilot was being stored as
+ * the copilot's speech, and an echo that finished transcribing just after the
+ * answer ended was being stored as something a participant said.
+ */
+export function looksLikeEcho(heard: string, spoken: ReadonlySet<string>): boolean {
+  if (spoken.size === 0) return false;
+  const words = normalizeFuzzy(heard).split(" ").filter((w) => w.length > 1);
+  if (words.length < 3) return false;
+  let shared = 0;
+  for (const w of words) if (spoken.has(w)) shared++;
+  // High on purpose. The browser already cancels most echo, so the costly
+  // mistake is the other one: discarding a person who repeats part of the
+  // answer ("forty dollars a seat is too high").
+  return shared / words.length >= 0.8;
+}
+
+/** The word set `looksLikeEcho` compares against. */
+export function echoWords(spoken: string): string[] {
+  return normalizeFuzzy(spoken).split(" ").filter((w) => w.length > 1);
+}

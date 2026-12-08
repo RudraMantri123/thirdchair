@@ -90,7 +90,7 @@ export async function runHeadless(
   events: RecordedEvent[],
   opts: HeadlessOptions = {},
 ): Promise<HeadlessResult> {
-  const url = opts.url ?? "ws://localhost:8787/ws";
+  const url = opts.url ?? "ws://127.0.0.1:8787/ws";
   const speed = opts.speed ?? 1;
   const settleMs = opts.settleMs ?? 3000;
   const timeoutMs = opts.timeoutMs ?? 120000;
