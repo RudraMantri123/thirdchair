@@ -11,29 +11,54 @@
 // whole point. An earlier version used bare linear interpolation, which folds
 // everything above 8 kHz back into the speech band (a 10 kHz tone reappeared
 // at 6 kHz with half its amplitude). Never decimate without a lowpass.
+//
+// The filter is evaluated at the exact fractional input position of each
+// output sample (a polyphase table), not at the nearest input sample. Snapping
+// to the nearest sample is exact only for whole-number ratios (48 kHz -> 16
+// kHz); at 44.1 kHz it jitters every sample by up to half an input period,
+// which measured a 28 dB signal-to-distortion ratio against 98 dB at 48 kHz.
 const TARGET_RATE = 16000;
 const CHUNK_SAMPLES = 2048; // 128 ms at 16 kHz
-const TAPS = 63;
+const PHASES = 512; // fractional positions in the table
 
-function buildLowpass(ratio) {
-  // Cutoff just under the output Nyquist, expressed against the input rate.
-  const cutoff = 0.45 / ratio;
-  const half = (TAPS - 1) / 2;
-  const h = new Float32Array(TAPS);
-  let sum = 0;
-  for (let i = 0; i < TAPS; i++) {
-    const n = i - half;
-    const sinc =
-      n === 0 ? 2 * cutoff : Math.sin(2 * Math.PI * cutoff * n) / (Math.PI * n);
-    const w =
-      0.42 -
-      0.5 * Math.cos((2 * Math.PI * i) / (TAPS - 1)) +
-      0.08 * Math.cos((4 * Math.PI * i) / (TAPS - 1));
-    h[i] = sinc * w;
-    sum += h[i];
+/**
+ * Taps each side of the output position. The filter must span a fixed number
+ * of OUTPUT periods to keep its stopband, so it grows with the ratio: 31 at
+ * 48 kHz, 124 at 192 kHz. A fixed length let a 10 kHz tone through at 192 kHz
+ * at a sixth of its amplitude.
+ */
+function halfWidth(ratio) {
+  return Math.ceil(10.4 * Math.max(ratio, 3));
+}
+
+function sincWindow(d, cutoff, half) {
+  // Windowed sinc at continuous distance d (input samples) from the output.
+  const span = half + 1;
+  if (Math.abs(d) >= span) return 0;
+  const sinc =
+    d === 0 ? 2 * cutoff : Math.sin(2 * Math.PI * cutoff * d) / (Math.PI * d);
+  const x = (Math.PI * d) / span; // Blackman over [-span, span]
+  return sinc * (0.42 + 0.5 * Math.cos(x) + 0.08 * Math.cos(2 * x));
+}
+
+/** table[p * taps + k]: weight of input offset (k - half) at fraction p / PHASES. */
+function buildPolyphase(ratio, half) {
+  const taps = 2 * half + 2; // offsets -half .. half+1 cover any fraction
+  // Cutoff just under the output Nyquist, expressed against the input rate;
+  // never above the input's own Nyquist when the context runs below 16 kHz.
+  const cutoff = Math.min(0.45 / ratio, 0.45);
+  const table = new Float32Array((PHASES + 1) * taps);
+  for (let p = 0; p <= PHASES; p++) {
+    const frac = p / PHASES;
+    let sum = 0;
+    for (let k = 0; k < taps; k++) {
+      const w = sincWindow(k - half - frac, cutoff, half);
+      table[p * taps + k] = w;
+      sum += w;
+    }
+    for (let k = 0; k < taps; k++) table[p * taps + k] /= sum;
   }
-  for (let i = 0; i < TAPS; i++) h[i] /= sum;
-  return h;
+  return table;
 }
 
 class CaptureProcessor extends AudioWorkletProcessor {
@@ -42,9 +67,13 @@ class CaptureProcessor extends AudioWorkletProcessor {
     const contextRate = (options?.processorOptions?.contextRate) || sampleRate;
     this.ratio = contextRate / TARGET_RATE;
     this.needsResample = Math.abs(this.ratio - 1) > 0.001;
-    this.taps = this.needsResample ? buildLowpass(this.ratio) : null;
-    // History for the filter, so chunk boundaries don't click.
-    this.history = new Float32Array(TAPS);
+    this.half = halfWidth(this.ratio);
+    this.taps = 2 * this.half + 2;
+    this.table = this.needsResample ? buildPolyphase(this.ratio, this.half) : null;
+    // History for the filter, so chunk boundaries don't click. It must reach
+    // back 2 * half + 1 samples: the read position can carry over to just
+    // before the next block, and the filter looks half further back again.
+    this.history = new Float32Array(2 * this.half + 2);
     this.readPos = 0;
     this.out = new Int16Array(CHUNK_SAMPLES);
     this.outPos = 0;
@@ -80,22 +109,23 @@ class CaptureProcessor extends AudioWorkletProcessor {
     buf.set(this.history, 0);
     buf.set(channel, this.history.length);
 
-    const half = (TAPS - 1) / 2;
     // Output positions land at readPos, readPos+ratio, ... within `channel`,
     // offset by the history we prepended.
-    while (this.readPos + half < channel.length) {
-      const center = this.history.length + Math.round(this.readPos);
+    const h = this.history.length;
+    const { half, taps, table } = this;
+    while (this.readPos + half + 1 < channel.length) {
+      const base = Math.floor(this.readPos);
+      const phase = Math.round((this.readPos - base) * PHASES);
+      const row = phase * taps;
+      const start = h + base - half;
       let acc = 0;
-      for (let k = 0; k < TAPS; k++) {
-        const idx = center + k - half;
-        if (idx >= 0 && idx < buf.length) acc += buf[idx] * this.taps[k];
-      }
+      for (let k = 0; k < taps; k++) acc += buf[start + k] * table[row + k];
       this.emit(acc);
       this.readPos += this.ratio;
     }
     this.readPos -= channel.length;
 
-    this.history = buf.slice(buf.length - TAPS);
+    this.history = buf.slice(buf.length - h);
     return true;
   }
 }

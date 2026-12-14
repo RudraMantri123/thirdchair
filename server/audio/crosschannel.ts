@@ -27,6 +27,18 @@
  * an overlapped span deserves less trust.
  */
 
+/** RMS of one frame of little-endian Int16 PCM, read in place (no copy). */
+export function frameLevel(pcm: Buffer): number {
+  const n = pcm.length >> 1;
+  if (n === 0) return 0;
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const s = pcm.readInt16LE(i * 2);
+    sum += s * s;
+  }
+  return Math.sqrt(sum / n);
+}
+
 /** ~5 s of 128 ms frames. */
 const WINDOW = 40;
 /** Envelope correlation above this, with the tab leading, means bleed. */

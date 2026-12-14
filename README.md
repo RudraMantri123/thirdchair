@@ -35,6 +35,7 @@ Read these before relying on it.
 - **A fixed silence wait.** Local speech-to-text waits 700 ms of silence (`THIRDCHAIR_SILENCE_END_MS`) before it treats an utterance as finished, and will cut off a speaker who pauses longer.
 - **After an interruption, memory may be slightly ahead of the room.** Sentences count as spoken when they are sent to the speech engine. An answer cut off before any audio is recorded as unspoken; one cut off mid-way is recorded in full.
 - **Memory is in the server process.** A dropped connection gets its meeting back for 15 minutes; a server restart loses it. Export the transcript if you need it.
+- **Firefox and Safari are untested.** Capture falls back to resampling in the page when a browser refuses a 16 kHz audio context (Firefox refuses to connect a mic to one), and that fallback is unit-tested, but neither browser has been run end to end.
 - **One meeting at a time on the local path.** Two sessions share one model cache and evict each other.
 - **English only** on the local path.
 
@@ -209,7 +210,6 @@ Everything is in `.env`:
 | `MISTRAL_API_KEY` | — | Required when `THIRDCHAIR_TTS=voxtral` |
 | `VOXTRAL_MODEL` / `VOXTRAL_VOICE_ID` | `voxtral-mini-tts-2603` / `en_paul_neutral` | Voxtral TTS model and preset voice. Voices are tied to a model generation: `voxtral-mini-tts-3-0` takes `voice_###` ids instead |
 | `WHISPER_URL` | `http://localhost:8788` | whisper-server endpoint for local voice |
-| `THIRDCHAIR_VAD_THRESHOLD` | `600` | Mic energy gate for local voice detection |
 | `THIRDCHAIR_BRAIN` | `claude` | `claude`, `groq` (free tier), or `ollama` (free, local, keyless) |
 | `ANTHROPIC_API_KEY` | — | Required when brain is `claude` |
 | `GROQ_API_KEY` | — | Required when brain is `groq` (free at console.groq.com) |
@@ -276,8 +276,11 @@ system.
 | Stage | Choice | Why |
 |---|---|---|
 | Sample rate | `AudioContext({sampleRate: 16000})` | Delegates resampling from the device's native 48 kHz to the browser's own resampler. We previously decimated 3:1 with linear interpolation and **no lowpass** — a 10 kHz tone folded back to 6 kHz at *half* its amplitude. Never decimate without filtering. |
-| Fallback | windowed-sinc in the worklet | Safari/Firefox may refuse a 16 kHz context. Falling back to "no resampling" would emit 48 kHz audio labelled 16 kHz — 3× too fast and unintelligible. |
-| Voice detection | noise-floor-relative, minimum statistics | A fixed threshold both misses soft talkers and false-triggers in a loud room. Measured 7/10 → 9/10 across simulated conditions. |
+| Fallback | polyphase windowed-sinc in the worklet | Safari/Firefox may refuse a 16 kHz context, or refuse to connect a mic to one; the page then opens a context at the device rate and resamples itself. The filter is evaluated at each output sample's exact fractional position: snapping to the nearest input sample measured 28 dB signal-to-distortion at 44.1 kHz, now 82 dB. Its length grows with the ratio, so 96 and 192 kHz interfaces are filtered too. |
+| Voice detection | noise-floor-relative, minimum statistics, floor frozen during speech | A fixed threshold both misses soft talkers and false-triggers in a loud room (7/10 → 9/10 across simulated conditions). Without the freeze, a few seconds of fluent talk raised the floor to speech level and the rest of the sentence was discarded: 10–35% of a synthesized monologue never reached whisper, now none when capture starts in quiet. The freeze lifts after 30 s, so a fan that starts mid-sentence is still learned. |
+| Speakers vs headphones | envelope correlation between mic and tab | On speakers, the meeting's audio comes back through the mic and is recorded as "you". The server compares the two channels' loudness envelopes and warns once. |
+| Dropped connection | ~10 s of audio buffered in the page | Speech during a network blip is replayed on reconnect instead of lost. |
+| Lost device | track "ended" handling | An unplugged mic or a share stopped from the browser's own controls is reported, instead of silently going deaf. |
 | Pre-roll | 1 s ring per channel | Energy VAD is late by construction; without it the wake phrase gets clipped and the question is lost. 32 kB. |
 | Int16 cast | clamp before scaling | An out-of-range float wraps on cast, turning a loud peak into full-scale noise of the *opposite sign*. |
 | Feedback | one-shot notices | Clipping and too-low level are user-fixable, so we say so — once, not as a nag. |
@@ -674,7 +677,7 @@ npm test          # unit tests + the Voxtral mock-server test; no key, model or 
 npm run typecheck
 ```
 
-CI runs both, plus the build, on every push. The unit tests cover wake-phrase matching (including phrases that must not wake it), which pages may connect, reconnect memory, telling the copilot's echo from people talking over it, and that a fact dropped from the compressed history is still quoted when asked about. The latency, memory and recall measurements are separate scripts under `scripts/` that need local models and are run by hand.
+CI runs both, plus the build, on every push. The unit tests cover wake-phrase matching (including phrases that must not wake it), which pages may connect, reconnect memory, telling the copilot's echo from people talking over it, that a fact dropped from the compressed history is still quoted when asked about, and the capture path: the browser resampler's distortion and aliasing at seven device rates (run against the real worklet file), speech detection through long fluent talk and a noise source starting mid-sentence, the speakers-vs-headphones warning, and a real server rejecting oversized and malformed audio frames without going down. The latency, memory and recall measurements are separate scripts under `scripts/` that need local models and are run by hand.
 
 ## Roadmap
 

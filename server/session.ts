@@ -11,6 +11,7 @@ import { TtsSpeaker, SentenceChunker } from "./tts.ts";
 import { LocalTtsSpeaker, prewarmLocalSpeech } from "./tts-local.ts";
 import { VoxtralTtsSpeaker } from "./tts-voxtral.ts";
 import { detectSpeechEngine } from "./audio/speech.ts";
+import { CrossChannelMonitor, frameLevel } from "./audio/crosschannel.ts";
 import { TurnLatency, latencyStats, writeTurnRecord } from "./latency.ts";
 import { SessionRecorder } from "./recording.ts";
 import { modelLifecycle, PromptCalibration } from "./ollama.ts";
@@ -151,6 +152,8 @@ export class Session {
   private awaitTimer: NodeJS.Timeout | null = null;
   /** Session-wide fallbacks in effect, e.g. "stt:local-fallback". */
   private degraded = new Set<string>();
+  /** Spots the meeting tab's audio leaking into the mic (speakers, no headphones). */
+  private crossChannel = new CrossChannelMonitor();
   private sttFallback = false;
   private ttsFallback = false;
   private localTtsName = "local";
@@ -207,14 +210,34 @@ export class Session {
   // ---- inbound ----------------------------------------------------------
 
   private onAudio(frame: Buffer): void {
-    if (frame.length < 2 || this.state === "idle") return;
+    // A channel byte plus whole 16-bit samples; anything else is malformed.
+    if (frame.length < 3 || (frame.length - 1) % 2 !== 0 || this.state === "idle") return;
+    const channel = frame[0] as AudioChannel;
+    if (channel !== CHANNEL_MIC && channel !== CHANNEL_TAB) return;
+    this.watchBleed(channel, frame.subarray(1));
     // Without a working voice provider every connection is doomed —
     // drop audio instead of opening sockets that can only fail.
     if (voiceProblem()) return;
-    const channel = frame[0] as AudioChannel;
-    if (channel !== CHANNEL_MIC && channel !== CHANNEL_TAB) return;
     this.recorder?.audio(frame);
     this.channelStt(channel).send(frame.subarray(1));
+  }
+
+  /**
+   * Speaker attribution is structural: mic = "you", tab = "the room". On
+   * speakers instead of headphones the room's audio comes back in through
+   * the mic and is recorded as "you", which nothing downstream can detect.
+   * Compare the two channels' loudness envelopes and say so once, while the
+   * user can still fix it.
+   */
+  private watchBleed(channel: AudioChannel, pcm: Buffer): void {
+    this.crossChannel.observe(channel === CHANNEL_MIC ? "mic" : "tab", frameLevel(pcm));
+    if (channel !== CHANNEL_MIC || this.degraded.has("audio:bleed")) return;
+    if (this.crossChannel.evaluate().bleeding) {
+      this.degrade(
+        "audio:bleed",
+        "The meeting's audio is leaking into your microphone (speakers, not headphones), so other people's words are being recorded as yours. Use headphones to keep speakers apart.",
+      );
+    }
   }
 
   private onControl(msg: ClientMessage): void {

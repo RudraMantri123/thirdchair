@@ -5,6 +5,14 @@ import {
   type AudioChannel,
 } from "../../../shared/protocol.ts";
 
+/** One captured stream: its own audio graph, so each can be torn down alone. */
+interface Tap {
+  stream: MediaStream;
+  ctx: AudioContext;
+  source: MediaStreamAudioSourceNode;
+  worklet: AudioWorkletNode;
+}
+
 /**
  * Captures microphone audio — and optionally a shared meeting tab's audio —
  * as two SEPARATE channels, each resampled to 16 kHz mono Int16 PCM.
@@ -12,16 +20,19 @@ import {
  * transcript line to "you" vs. "the room" without diarization.
  */
 export class AudioCapture {
-  private ctx: AudioContext | null = null;
-  private micStream: MediaStream | null = null;
-  private tabStream: MediaStream | null = null;
+  private taps = new Map<AudioChannel, Tap>();
 
   constructor(
     private onChunk: (channel: AudioChannel, pcm: ArrayBuffer) => void,
+    /**
+     * A stream stopped on its own: the mic was unplugged or revoked, or the
+     * user pressed the browser's "Stop sharing". Not called for `stop()`.
+     */
+    private onEnded: (channel: AudioChannel) => void = () => {},
   ) {}
 
   async start(deviceId?: string): Promise<void> {
-    this.micStream = await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         // The browser's own AEC/NS/AGC. Echo cancellation is what stops the
         // copilot from transcribing its own answers back off the speakers.
@@ -39,24 +50,25 @@ export class AudioCapture {
         ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
       },
     });
-
-    // Pinning the context to the target rate is what delegates resampling to
-    // the platform. Falls back to the default rate if a browser refuses.
     try {
-      this.ctx = new AudioContext({ sampleRate: MIC_SAMPLE_RATE });
-    } catch {
-      this.ctx = new AudioContext();
+      await this.attach(stream, CHANNEL_MIC);
+    } catch (err) {
+      stream.getTracks().forEach((t) => t.stop());
+      throw err;
     }
-    await this.ctx.audioWorklet.addModule("/capture-worklet.js");
-    this.attach(this.micStream, CHANNEL_MIC);
+  }
+
+  get listening(): boolean {
+    return this.taps.has(CHANNEL_MIC);
   }
 
   /** What the browser actually gave us, for diagnostics and warnings. */
   inputInfo(): { rate: number; label: string; settings: MediaTrackSettings } | null {
-    const track = this.micStream?.getAudioTracks()[0];
-    if (!track || !this.ctx) return null;
+    const tap = this.taps.get(CHANNEL_MIC);
+    const track = tap?.stream.getAudioTracks()[0];
+    if (!tap || !track) return null;
     return {
-      rate: this.ctx.sampleRate,
+      rate: tap.ctx.sampleRate,
       label: track.label,
       settings: track.getSettings(),
     };
@@ -69,36 +81,73 @@ export class AudioCapture {
 
   /**
    * Ask the user to share a browser tab (their Meet/Zoom tab) with audio,
-   * captured as its own channel. Returns false if they cancel or the share
-   * has no audio track.
+   * captured as its own channel. Sharing again replaces the previous tab:
+   * two live streams on one channel would interleave their chunks into
+   * noise. Returns false if they cancel or the share has no audio track.
    */
   async addMeetingTab(): Promise<boolean> {
-    if (!this.ctx) return false;
+    if (!this.listening) return false;
+    let stream: MediaStream;
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
+      stream = await navigator.mediaDevices.getDisplayMedia({
         video: true, // required by the picker; we ignore the track
         audio: true,
       });
-      if (stream.getAudioTracks().length === 0) {
-        stream.getTracks().forEach((t) => t.stop());
-        return false;
-      }
-      stream.getVideoTracks().forEach((t) => t.stop());
-      this.tabStream = stream;
-      this.attach(stream, CHANNEL_TAB);
+    } catch {
+      return false;
+    }
+    stream.getVideoTracks().forEach((t) => t.stop());
+    if (stream.getAudioTracks().length === 0) {
+      stream.getTracks().forEach((t) => t.stop());
+      return false;
+    }
+    this.detach(CHANNEL_TAB);
+    try {
+      await this.attach(stream, CHANNEL_TAB);
       return true;
     } catch {
+      stream.getTracks().forEach((t) => t.stop());
       return false;
     }
   }
 
-  private attach(stream: MediaStream, channel: AudioChannel): void {
-    if (!this.ctx) return;
+  stop(): void {
+    for (const channel of [...this.taps.keys()]) this.detach(channel);
+  }
+
+  /**
+   * A context for one stream, preferably running at 16 kHz so the browser
+   * resamples with its own filter. Firefox refuses to connect a stream to a
+   * context running at a different rate from the device, so on any failure
+   * this falls back to the default rate and the worklet resamples instead.
+   */
+  private async openGraph(
+    stream: MediaStream,
+  ): Promise<{ ctx: AudioContext; source: MediaStreamAudioSourceNode }> {
+    const attempt = async (options?: AudioContextOptions) => {
+      const ctx = new AudioContext(options);
+      try {
+        await ctx.audioWorklet.addModule("/capture-worklet.js");
+        return { ctx, source: ctx.createMediaStreamSource(stream) };
+      } catch (err) {
+        void ctx.close();
+        throw err;
+      }
+    };
+    try {
+      return await attempt({ sampleRate: MIC_SAMPLE_RATE });
+    } catch {
+      return await attempt();
+    }
+  }
+
+  private async attach(stream: MediaStream, channel: AudioChannel): Promise<void> {
+    const { ctx, source } = await this.openGraph(stream);
     // Tell the worklet the real context rate so it can resample itself if the
     // browser refused our 16 kHz request. Without this it would emit 48 kHz
     // audio labelled as 16 kHz — three times too fast, and unintelligible.
-    const worklet = new AudioWorkletNode(this.ctx, "capture-processor", {
-      processorOptions: { contextRate: this.ctx.sampleRate },
+    const worklet = new AudioWorkletNode(ctx, "capture-processor", {
+      processorOptions: { contextRate: ctx.sampleRate },
     });
     worklet.port.onmessage = (e) => {
       if (e.data instanceof ArrayBuffer) {
@@ -107,20 +156,43 @@ export class AudioCapture {
         console.warn("capture:", e.data.warn);
       }
     };
-    this.ctx.createMediaStreamSource(stream).connect(worklet);
+    source.connect(worklet);
     // Worklet output goes nowhere — we only tap it. But Chrome garbage
     // collects unconnected graphs, so route it through a muted gain node.
-    const mute = this.ctx.createGain();
+    const mute = ctx.createGain();
     mute.gain.value = 0;
-    worklet.connect(mute).connect(this.ctx.destination);
+    worklet.connect(mute).connect(ctx.destination);
+
+    // Safari suspends ("interrupts") audio for a phone call or another app
+    // taking the device; resume rather than going silently deaf.
+    ctx.onstatechange = () => {
+      const state = ctx.state as string;
+      if (state === "suspended" || state === "interrupted") void ctx.resume();
+    };
+
+    const tap: Tap = { stream, ctx, source, worklet };
+    this.taps.set(channel, tap);
+
+    // A track ends on its own when the device goes away or the user stops a
+    // share from the browser's own controls. ("ended" does not fire for our
+    // own track.stop(), so this never runs for stop() or a replaced tab.)
+    for (const track of stream.getAudioTracks()) {
+      track.addEventListener("ended", () => {
+        if (this.taps.get(channel) !== tap) return;
+        this.detach(channel);
+        this.onEnded(channel);
+      });
+    }
   }
 
-  stop(): void {
-    this.micStream?.getTracks().forEach((t) => t.stop());
-    this.tabStream?.getTracks().forEach((t) => t.stop());
-    this.micStream = null;
-    this.tabStream = null;
-    void this.ctx?.close();
-    this.ctx = null;
+  private detach(channel: AudioChannel): void {
+    const tap = this.taps.get(channel);
+    if (!tap) return;
+    this.taps.delete(channel);
+    tap.worklet.port.onmessage = null;
+    tap.source.disconnect();
+    tap.worklet.disconnect();
+    tap.stream.getTracks().forEach((t) => t.stop());
+    void tap.ctx.close();
   }
 }

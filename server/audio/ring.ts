@@ -101,14 +101,26 @@ export class PcmRing {
   }
 }
 
-/** Reinterpret a Buffer of little-endian 16-bit samples as Int16Array. */
+let alignScratch = new Int16Array(4096);
+
+/**
+ * Reinterpret a Buffer of little-endian 16-bit samples as Int16Array.
+ *
+ * Audio frames arrive with a one-byte channel header, so the samples usually
+ * start at an ODD byte offset, where a zero-copy Int16Array view is not
+ * allowed. Rather than allocating a fresh copy for every 128 ms frame, those
+ * are copied into one reused scratch array.
+ *
+ * The returned view is therefore only valid until the next call: read it
+ * synchronously (or copy out of it) and never keep a reference.
+ */
 export function asInt16(buf: Buffer): Int16Array {
-  // Buffer from the socket may be at an odd byte offset, in which case a
-  // zero-copy view is not possible and we must copy to stay aligned.
+  const n = buf.length >> 1;
   if ((buf.byteOffset & 1) === 0) {
-    return new Int16Array(buf.buffer, buf.byteOffset, buf.length >> 1);
+    return new Int16Array(buf.buffer, buf.byteOffset, n);
   }
-  const copy = Buffer.allocUnsafe(buf.length);
-  buf.copy(copy);
-  return new Int16Array(copy.buffer, copy.byteOffset, copy.length >> 1);
+  if (alignScratch.length < n) alignScratch = new Int16Array(n);
+  const view = alignScratch.subarray(0, n);
+  new Uint8Array(view.buffer, view.byteOffset, n * 2).set(buf.subarray(0, n * 2));
+  return view;
 }

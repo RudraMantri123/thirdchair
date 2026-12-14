@@ -66,7 +66,6 @@ export const config = {
   // Overridable so a test can serve the API from a local mock.
   mistralApiBase: process.env.MISTRAL_API_BASE ?? "https://api.mistral.ai",
   whisperUrl: process.env.WHISPER_URL ?? "http://localhost:8788",
-  vadThreshold: Number(process.env.THIRDCHAIR_VAD_THRESHOLD ?? 600),
   anthropicApiKey: key("ANTHROPIC_API_KEY"),
   groqApiKey: key("GROQ_API_KEY"),
   brain,

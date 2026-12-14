@@ -13,6 +13,13 @@
  *    lower one, so a word's quiet tail doesn't chop the utterance in half.
  *  - Minimum statistics for the floor (see `noiseFloor`), which is what makes
  *    it robust to capture that begins mid-sentence.
+ *  - The floor is frozen while speech is active. Otherwise a few seconds of
+ *    fluent talk fill the window with speech, the "floor" climbs to speech
+ *    level, and the rest of the sentence is classified as silence and thrown
+ *    away: on a synthesized 50 s monologue at 200 words a minute, 35% of the
+ *    speech never reached the recognizer. The freeze is released after
+ *    `maxFrozenFrames`, so a noise source that starts mid-sentence (a fan, an
+ *    air conditioner) cannot hold the detector in speech forever.
  *  - Zero allocation per frame. This runs on every 128 ms of every channel for
  *    the length of a meeting; the level history is a pre-allocated ring and
  *    the percentile is a partial selection over a reused scratch array, so
@@ -32,6 +39,12 @@ export interface VadOptions {
   windowFrames?: number;
   /** Percentile of that window taken as the floor. */
   floorPercentile?: number;
+  /**
+   * Longest stretch of continuous speech, in frames, during which the floor
+   * stays frozen. Past it the floor adapts again, so a sustained new noise
+   * source is eventually learned as background.
+   */
+  maxFrozenFrames?: number;
 }
 
 const DEFAULTS = {
@@ -41,6 +54,7 @@ const DEFAULTS = {
   onsetFrames: 1,
   windowFrames: 40, // ~5 s
   floorPercentile: 0.1,
+  maxFrozenFrames: 234, // ~30 s, the longest utterance the recognizer takes
 };
 
 export class AdaptiveVad {
@@ -50,6 +64,7 @@ export class AdaptiveVad {
   private filled = 0;
   private inSpeech = false;
   private above = 0;
+  private speechFrames = 0;
   private cachedFloor: number;
   private opts: Required<VadOptions>;
 
@@ -62,10 +77,13 @@ export class AdaptiveVad {
 
   /** Feed one frame's Int16-scale RMS. Returns true while speech is active. */
   push(level: number): boolean {
-    this.levels[this.writeIdx] = level;
-    this.writeIdx = (this.writeIdx + 1) % this.opts.windowFrames;
-    if (this.filled < this.opts.windowFrames) this.filled++;
-    this.cachedFloor = this.computeFloor();
+    const frozen = this.inSpeech && this.speechFrames < this.opts.maxFrozenFrames;
+    if (!frozen) {
+      this.levels[this.writeIdx] = level;
+      this.writeIdx = (this.writeIdx + 1) % this.opts.windowFrames;
+      if (this.filled < this.opts.windowFrames) this.filled++;
+      this.cachedFloor = this.computeFloor();
+    }
 
     const onset = this.cachedFloor * db(this.opts.onsetDb);
     const sustain = this.cachedFloor * db(this.opts.sustainDb);
@@ -78,6 +96,7 @@ export class AdaptiveVad {
         this.inSpeech = true;
       }
     }
+    this.speechFrames = this.inSpeech ? this.speechFrames + 1 : 0;
     return this.inSpeech;
   }
 
@@ -91,6 +110,7 @@ export class AdaptiveVad {
     this.filled = 0;
     this.inSpeech = false;
     this.above = 0;
+    this.speechFrames = 0;
     this.cachedFloor = this.opts.absoluteFloor;
   }
 

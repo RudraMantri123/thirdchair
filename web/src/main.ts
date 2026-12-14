@@ -2,6 +2,7 @@ import { AudioCapture } from "./audio/capture.ts";
 import { AudioPlayback } from "./audio/playback.ts";
 import {
   LATENCY_COMPONENTS,
+  CHANNEL_MIC,
   type AudioChannel,
   type ClientMessage,
   type LatencyComponent,
@@ -34,7 +35,10 @@ const latencyLegend = $("latency-legend");
 const latencyTable = $<HTMLTableElement>("latency-table");
 
 const playback = new AudioPlayback();
-const capture = new AudioCapture((channel, pcm) => sendAudio(channel, pcm));
+const capture = new AudioCapture(
+  (channel, pcm) => sendAudio(channel, pcm),
+  (channel) => onCaptureEnded(channel),
+);
 
 let ws: WebSocket | null = null;
 let reconnectDelay = 500;
@@ -69,8 +73,12 @@ function connect(): void {
 
   ws.onopen = () => {
     reconnectDelay = 500;
-    // Resume seamlessly if we were mid-session when the socket dropped.
-    if (listening) send({ type: "start" });
+    // Resume seamlessly if we were mid-session when the socket dropped, then
+    // replay what was said while it was down.
+    if (listening) {
+      send({ type: "start" });
+      flushOfflineAudio();
+    }
   };
 
   ws.onmessage = (e) => {
@@ -112,12 +120,58 @@ function reportPlayback(
   playbackReports.add(t);
 }
 
+/**
+ * Audio captured while the socket is down, replayed on reconnect so words
+ * spoken during a network blip still reach the transcript. Bounded to the
+ * most recent ~10 s per channel (128 ms chunks, up to two channels): older
+ * audio is stale enough that answering a question from it would confuse.
+ */
+const OFFLINE_CHUNKS = 160;
+let offlineAudio: Uint8Array[] = [];
+
 function sendAudio(channel: AudioChannel, pcm: ArrayBuffer): void {
-  if (ws?.readyState !== WebSocket.OPEN) return;
   const frame = new Uint8Array(1 + pcm.byteLength);
   frame[0] = channel;
   frame.set(new Uint8Array(pcm), 1);
-  ws.send(frame);
+  if (ws?.readyState === WebSocket.OPEN && offlineAudio.length === 0) {
+    ws.send(frame);
+    return;
+  }
+  if (!listening) return;
+  offlineAudio.push(frame);
+  if (offlineAudio.length > OFFLINE_CHUNKS) offlineAudio.shift();
+}
+
+function flushOfflineAudio(): void {
+  if (ws?.readyState !== WebSocket.OPEN) return;
+  for (const frame of offlineAudio) ws.send(frame);
+  offlineAudio = [];
+}
+
+/** Stop listening, from the button or because the mic went away. */
+function stopListening(): void {
+  capture.stop();
+  send({ type: "stop" });
+  listening = false;
+  offlineAudio = [];
+  btnStart.textContent = "Start listening";
+  btnTab.disabled = true;
+}
+
+/** A capture stream stopped on its own; say so rather than going deaf. */
+function onCaptureEnded(channel: AudioChannel): void {
+  if (channel === CHANNEL_MIC) {
+    stopListening();
+    addLine(
+      "error",
+      "⚠ The microphone disconnected or was turned off. Click “Start listening” to continue.",
+    );
+  } else {
+    addLine(
+      "notice",
+      "🎚 Meeting tab sharing stopped; only your microphone is being heard now.",
+    );
+  }
 }
 
 // ---- server events ---------------------------------------------------------
@@ -327,11 +381,7 @@ btnStart.onclick = async () => {
     btnTab.disabled = false;
     reportInput();
   } else {
-    capture.stop();
-    send({ type: "stop" });
-    listening = false;
-    btnStart.textContent = "Start listening";
-    btnTab.disabled = true;
+    stopListening();
   }
 };
 
